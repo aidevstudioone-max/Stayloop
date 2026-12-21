@@ -1,16 +1,25 @@
 // ---------- Room inventory (fixed, not persisted) ----------
 const ROOMS = [
-  { id: "std-101", type: "standard", name: "Standard Room 101", capacity: 2, price: 1800, desc: "Cozy and comfortable, perfect for solo travelers or couples." },
-  { id: "std-102", type: "standard", name: "Standard Room 102", capacity: 2, price: 1800, desc: "Bright and simple, with a queen bed and city view." },
-  { id: "dlx-201", type: "deluxe", name: "Deluxe Garden Room", capacity: 3, price: 2800, desc: "Spacious room overlooking the garden courtyard." },
-  { id: "dlx-202", type: "deluxe", name: "Deluxe Balcony Room", capacity: 3, price: 2800, desc: "Private balcony with a king bed and sitting area." },
-  { id: "ste-301", type: "suite", name: "Executive Suite", capacity: 4, price: 4600, desc: "Separate living area, ideal for extended stays." },
-  { id: "ste-302", type: "suite", name: "Family Suite", capacity: 5, price: 5200, desc: "Two connected rooms, perfect for families." },
+  { id: "std-101", type: "standard", name: "Standard Room 101", short: "Standard 101", capacity: 2, price: 1800, desc: "Cozy and comfortable, perfect for solo travelers or couples." },
+  { id: "std-102", type: "standard", name: "Standard Room 102", short: "Standard 102", capacity: 2, price: 1800, desc: "Bright and simple, with a queen bed and city view." },
+  { id: "dlx-201", type: "deluxe", name: "Deluxe Garden Room", short: "Deluxe Garden", capacity: 3, price: 2800, desc: "Spacious room overlooking the garden courtyard." },
+  { id: "dlx-202", type: "deluxe", name: "Deluxe Balcony Room", short: "Deluxe Balcony", capacity: 3, price: 2800, desc: "Private balcony with a king bed and sitting area." },
+  { id: "ste-301", type: "suite", name: "Executive Suite", short: "Executive Suite", capacity: 4, price: 4600, desc: "Separate living area, ideal for extended stays." },
+  { id: "ste-302", type: "suite", name: "Family Suite", short: "Family Suite", capacity: 5, price: 5200, desc: "Two connected rooms, perfect for families." },
 ];
 const TYPE_LABEL = { standard: "Standard", deluxe: "Deluxe", suite: "Suite" };
+const ROOM_NO = { "std-101": "101", "std-102": "102", "dlx-201": "201", "dlx-202": "202", "ste-301": "301", "ste-302": "302" };
 
 const BOOKINGS_KEY = "stayloop_bookings";
 let currentSearch = null; // {checkIn, checkOut, guests}
+let bookingFilter = "all";
+let bookingQuery = "";
+
+// Guest-entered text goes into HTML templates, so escape it first.
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // ---------- Date helpers ----------
 // Builds YYYY-MM-DD from local date fields (not toISOString, which converts
@@ -43,13 +52,13 @@ function formatCurrency(n) {
 
 // ---------- localStorage ----------
 function loadBookings() {
-  return JSON.parse(localStorage.getItem(BOOKINGS_KEY) || "[]");
+  try { return JSON.parse(localStorage.getItem(BOOKINGS_KEY) || "[]"); } catch { return []; }
 }
 function saveBookings(list) {
-  localStorage.setItem(BOOKINGS_KEY, JSON.stringify(list));
+  try { localStorage.setItem(BOOKINGS_KEY, JSON.stringify(list)); } catch {}
 }
 function seedBookingsIfEmpty() {
-  if (localStorage.getItem(BOOKINGS_KEY) !== null) return;
+  try { if (localStorage.getItem(BOOKINGS_KEY) !== null) return; } catch { return; }
   const T = new Date();
   const seed = [
     { roomId: "std-101", guestName: "Priya Nair", guestEmail: "priya.nair@example.com", guestPhone: "+91 98200 11223", checkIn: isoDate(addDays(T, -1)), checkOut: isoDate(addDays(T, 2)), guests: 2, status: "confirmed" },
@@ -85,6 +94,68 @@ function generateBookingId() {
   return id;
 }
 
+// ---------- Little animation helpers ----------
+function countUp(el, to, { prefix = "", suffix = "", dur = 1100 } = {}) {
+  if (!el) return;
+  const from = parseFloat(el.dataset.v || "0");
+  el.dataset.v = to;
+  if (reduceMotion || from === to) { el.textContent = prefix + Math.round(to).toLocaleString("en-IN") + suffix; return; }
+  const t0 = performance.now();
+  const step = (t) => {
+    const p = Math.min(1, (t - t0) / dur);
+    const v = from + (to - from) * (1 - Math.pow(1 - p, 3));
+    el.textContent = prefix + Math.round(v).toLocaleString("en-IN") + suffix;
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function confetti() {
+  if (reduceMotion) return;
+  const box = document.createElement("div");
+  box.className = "confetti";
+  const colors = ["#ffbf5e", "#c8643a", "#5d8a6e", "#6b4a7a", "#f3ece1"];
+  for (let i = 0; i < 60; i++) {
+    const p = document.createElement("i");
+    p.style.left = Math.random() * 100 + "vw";
+    p.style.background = colors[i % colors.length];
+    p.style.setProperty("--dx", (Math.random() - 0.5) * 200 + "px");
+    p.style.setProperty("--r", Math.random() * 720 + "deg");
+    p.style.animationDelay = Math.random() * 0.4 + "s";
+    box.appendChild(p);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 2600);
+}
+
+// Illustrated room "photo" — a different little scene per room type.
+function roomScene(type, seed) {
+  const palettes = {
+    standard: ["#f2d2b3", "#e8b48b", "#c8643a", "#fbf2e6"],
+    deluxe: ["#cfe0d2", "#9fc0a8", "#4f7a5f", "#f4f8f2"],
+    suite: ["#d8d2ea", "#a99bc9", "#3d3470", "#f6f3fb"],
+  };
+  const [wall, mid, accent, light] = palettes[type];
+  const night = seed % 2 === 0;
+  return `<svg class="scene" viewBox="0 0 320 160" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <rect width="320" height="160" fill="${wall}"/>
+    <rect x="${type === "suite" ? 30 : 200}" y="22" width="78" height="70" rx="4" fill="${night ? "#27305c" : "#bfe0f0"}"/>
+    ${night ? `<circle cx="${type === "suite" ? 88 : 258}" cy="40" r="8" fill="#ffeecb"/>` : `<circle cx="${type === "suite" ? 52 : 222}" cy="44" r="10" fill="#fff6d8"/>`}
+    <rect x="${type === "suite" ? 30 : 200}" y="22" width="78" height="70" rx="4" fill="none" stroke="${light}" stroke-width="5"/>
+    <line x1="${type === "suite" ? 69 : 239}" y1="22" x2="${type === "suite" ? 69 : 239}" y2="92" stroke="${light}" stroke-width="4"/>
+    <rect x="0" y="124" width="320" height="36" fill="${mid}"/>
+    <rect x="${type === "suite" ? 150 : 40}" y="78" width="${type === "standard" ? 130 : 150}" height="16" rx="6" fill="${accent}"/>
+    <rect x="${type === "suite" ? 146 : 36}" y="92" width="${type === "standard" ? 138 : 158}" height="34" rx="8" fill="${light}"/>
+    <rect x="${type === "suite" ? 160 : 50}" y="86" width="40" height="14" rx="6" fill="#fff"/>
+    <rect x="${type === "suite" ? 206 : 96}" y="86" width="40" height="14" rx="6" fill="#fff"/>
+    <rect x="${type === "suite" ? 146 : 36}" y="108" width="${type === "standard" ? 138 : 158}" height="18" rx="6" fill="${accent}" opacity=".85"/>
+    <rect x="${type === "suite" ? 110 : 180}" y="96" width="18" height="30" rx="3" fill="${mid}"/>
+    <rect x="${type === "suite" ? 114 : 184}" y="78" width="10" height="18" rx="5" fill="#ffd48a"/>
+    ${type === "deluxe" ? `<circle cx="292" cy="108" r="16" fill="#4f7a5f"/><rect x="286" y="110" width="12" height="16" fill="#7a5a3a"/>` : ""}
+    ${type === "suite" ? `<rect x="250" y="100" width="56" height="26" rx="8" fill="${accent}" opacity=".6"/>` : ""}
+  </svg>`;
+}
+
 // ---------- Rooms view ----------
 function renderRooms() {
   const grid = document.getElementById("roomGrid");
@@ -93,12 +164,14 @@ function renderRooms() {
 
   if (currentSearch) {
     rooms = ROOMS.filter((r) => r.capacity >= currentSearch.guests);
+    const free = rooms.filter((r) => isRoomAvailable(r.id, currentSearch.checkIn, currentSearch.checkOut)).length;
     hint.textContent = rooms.length
-      ? `Showing rooms for ${formatDate(currentSearch.checkIn)} – ${formatDate(currentSearch.checkOut)}, ${currentSearch.guests} guest(s).`
+      ? `${free} of ${rooms.length} rooms free for ${formatDate(currentSearch.checkIn)} – ${formatDate(currentSearch.checkOut)}, ${currentSearch.guests} guest(s).`
       : "No rooms match that many guests. Try a smaller group.";
   } else {
     hint.textContent = "Search dates to check availability — all rooms are shown below.";
   }
+  hint.classList.remove("flash"); void hint.offsetWidth; hint.classList.add("flash");
 
   if (!rooms.length) {
     grid.innerHTML = `<div class="empty-state">No rooms to show.</div>`;
@@ -106,29 +179,31 @@ function renderRooms() {
   }
 
   grid.innerHTML = rooms
-    .map((r) => {
+    .map((r, i) => {
       let statusHtml = "";
       let disabled = "";
       if (currentSearch) {
         const available = isRoomAvailable(r.id, currentSearch.checkIn, currentSearch.checkOut);
         statusHtml = available
           ? `<div class="room-status available"><span class="dot"></span> Available</div>`
-          : `<div class="room-status unavailable"><span class="dot"></span> Unavailable</div>`;
+          : `<div class="room-status unavailable"><span class="dot"></span> Taken</div>`;
         disabled = available ? "" : "disabled";
       }
       return `
-      <div class="room-card">
-        <div class="room-visual type-${r.type}">
-          <span class="room-type-badge">${TYPE_LABEL[r.type]}</span>
-          <svg class="icon"><use href="#icon-bed"/></svg>
+      <div class="room-card rise ${disabled ? "taken" : ""}" style="animation-delay:${i * 70}ms">
+        <div class="room-visual">
+          <span class="room-type-badge">${TYPE_LABEL[r.type]} · ${ROOM_NO[r.id]}</span>
+          ${statusHtml}
+          ${roomScene(r.type, i)}
         </div>
         <div class="room-body">
           <h3>${r.name}</h3>
           <div class="room-meta"><svg class="icon"><use href="#icon-users"/></svg> Up to ${r.capacity} guests</div>
           <p class="room-desc">${r.desc}</p>
-          ${statusHtml}
-          <div class="room-price">${formatCurrency(r.price)}<small> / night</small></div>
-          <button class="btn btn-primary btn-block" data-room="${r.id}" ${disabled}>${disabled ? "Unavailable" : "Book Now"}</button>
+          <div class="room-foot">
+            <div class="room-price">${formatCurrency(r.price)}<small> / night</small></div>
+            <button class="btn ${disabled ? "btn-ghost" : "btn-glow"}" data-room="${r.id}" ${disabled}>${disabled ? "Taken" : "Book"}</button>
+          </div>
         </div>
       </div>`;
     })
@@ -149,6 +224,11 @@ function runSearch(checkIn, checkOut, guests) {
 }
 
 // ---------- Booking modal ----------
+function stepper(n) {
+  const names = ["Guest details", "Payment", "Confirmed"];
+  return `<div class="stepper">${names.map((s, i) => `<span class="${i < n ? "done" : i === n ? "on" : ""}">${s}</span>`).join("")}</div>`;
+}
+
 function openBookingModal(roomId) {
   if (!currentSearch) {
     showToast("Please search dates first");
@@ -159,27 +239,30 @@ function openBookingModal(roomId) {
   const total = nights * room.price;
 
   document.getElementById("modalBody").innerHTML = `
+    <div class="modal-step">
+    ${stepper(0)}
     <div class="modal-head">
-      <h3>Book ${room.name}</h3>
-      <button class="modal-close" id="modalCloseBtn"><svg class="icon"><use href="#icon-close"/></svg></button>
+      <h3>${room.name}</h3>
+      <button class="modal-close" id="modalCloseBtn" aria-label="Close"><svg class="icon"><use href="#icon-close"/></svg></button>
     </div>
     <div class="modal-summary">
       <div class="row"><span>Check-in</span><span>${formatDate(currentSearch.checkIn)}</span></div>
       <div class="row"><span>Check-out</span><span>${formatDate(currentSearch.checkOut)}</span></div>
-      <div class="row"><span>Nights</span><span>${nights}</span></div>
+      <div class="row"><span>${nights} night${nights > 1 ? "s" : ""} × ${formatCurrency(room.price)}</span><span>${currentSearch.guests} guest(s)</span></div>
       <div class="row total"><span>Total</span><span>${formatCurrency(total)}</span></div>
     </div>
     <form id="guestForm">
       <div class="form-stack">
-        <div class="field"><label for="guestName">Full name</label><input type="text" id="guestName" required></div>
-        <div class="field"><label for="guestEmail">Email</label><input type="email" id="guestEmail" required></div>
-        <div class="field"><label for="guestPhone">Phone</label><input type="tel" id="guestPhone" required></div>
+        <div class="field"><label for="guestName">Full name</label><input type="text" id="guestName" autocomplete="name" required></div>
+        <div class="field"><label for="guestEmail">Email</label><input type="email" id="guestEmail" autocomplete="email" required></div>
+        <div class="field"><label for="guestPhone">Phone</label><input type="tel" id="guestPhone" autocomplete="tel" required></div>
       </div>
       <div class="modal-actions">
-        <button type="button" class="btn btn-outline btn-block" id="modalCancelBtn">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-block">Confirm Booking</button>
+        <button type="button" class="btn btn-ghost btn-block" id="modalCancelBtn">Cancel</button>
+        <button type="submit" class="btn btn-ink btn-block">Continue to payment</button>
       </div>
-    </form>`;
+    </form>
+    </div>`;
 
   document.getElementById("modalCloseBtn").addEventListener("click", closeBookingModal);
   document.getElementById("modalCancelBtn").addEventListener("click", closeBookingModal);
@@ -196,6 +279,7 @@ function openBookingModal(roomId) {
   });
 
   document.getElementById("modalOverlay").classList.add("open");
+  setTimeout(() => document.getElementById("guestName")?.focus(), 300);
 }
 
 function closeBookingModal() {
@@ -205,9 +289,11 @@ function closeBookingModal() {
 // ---------- Payment step ----------
 function openPaymentStep(room, name, email, phone, nights, total) {
   document.getElementById("modalBody").innerHTML = `
+    <div class="modal-step">
+    ${stepper(1)}
     <div class="modal-head">
-      <h3>Secure Payment</h3>
-      <button class="modal-close" id="modalCloseBtn"><svg class="icon"><use href="#icon-close"/></svg></button>
+      <h3>Secure payment</h3>
+      <button class="modal-close" id="modalCloseBtn" aria-label="Close"><svg class="icon"><use href="#icon-close"/></svg></button>
     </div>
     <div class="modal-summary">
       <div class="row"><span>${room.name}</span><span>${nights} night${nights > 1 ? "s" : ""}</span></div>
@@ -216,7 +302,7 @@ function openPaymentStep(room, name, email, phone, nights, total) {
     <div class="pay-methods" id="payMethods">
       <button type="button" class="pay-method-tab active" data-method="card"><svg class="icon"><use href="#icon-cash"/></svg> Card</button>
       <button type="button" class="pay-method-tab" data-method="upi"><svg class="icon"><use href="#icon-cash"/></svg> UPI</button>
-      <button type="button" class="pay-method-tab" data-method="netbanking"><svg class="icon"><use href="#icon-bank"/></svg> Net Banking</button>
+      <button type="button" class="pay-method-tab" data-method="netbanking"><svg class="icon"><use href="#icon-bank"/></svg> Net banking</button>
     </div>
     <form id="paymentForm">
       <div class="pay-panel active" data-panel="card">
@@ -255,14 +341,15 @@ function openPaymentStep(room, name, email, phone, nights, total) {
         </div>
       </div>
       <div class="modal-actions">
-        <button type="button" class="btn btn-outline btn-block" id="paymentBackBtn">Back</button>
-        <button type="submit" class="btn btn-primary btn-block pay-btn-pay" id="payBtn">
+        <button type="button" class="btn btn-ghost btn-block" id="paymentBackBtn">Back</button>
+        <button type="submit" class="btn btn-glow btn-block pay-btn-pay" id="payBtn">
           <span class="pay-btn-label">Pay ${formatCurrency(total)}</span>
           <span class="spinner"><span class="spinner-ring"></span></span>
         </button>
       </div>
-      <div class="pay-trust"><svg class="icon"><use href="#icon-lock"/></svg> 256-bit encrypted · Secured by StayloopPay Gateway</div>
-    </form>`;
+      <div class="pay-trust"><svg class="icon"><use href="#icon-lock"/></svg> 256-bit encrypted · Secured by StayloopPay Gateway (demo)</div>
+    </form>
+    </div>`;
 
   document.getElementById("modalCloseBtn").addEventListener("click", closeBookingModal);
   document.getElementById("paymentBackBtn").addEventListener("click", () => openBookingModal(room.id));
@@ -359,21 +446,29 @@ function confirmBooking(room, name, email, phone, nights, total, paymentDetail) 
   bookings.push(booking);
   saveBookings(bookings);
 
+  const inD = new Date(booking.checkIn + "T00:00:00"), outD = new Date(booking.checkOut + "T00:00:00");
+  const span = `${inD.getDate()} ${inD.toLocaleDateString("en-IN", { month: "short" }).toUpperCase()} – ${outD.getDate()} ${outD.toLocaleDateString("en-IN", { month: "short" }).toUpperCase()}`;
   document.getElementById("modalBody").innerHTML = `
-    <div class="confirm-view">
-      <div class="confirm-icon"><svg class="icon"><use href="#icon-check"/></svg></div>
-      <h3>Booking confirmed!</h3>
-      <p>${room.name} is booked for ${name}, ${formatDate(booking.checkIn)} – ${formatDate(booking.checkOut)}. Booking ID ${booking.id}.</p>
+    <div class="modal-step confirm-view">
+      ${stepper(2)}
+      <div class="keycard"><span class="chip-gold"></span>STAYLOOP · ROOM<b>${ROOM_NO[room.id]}</b>${span}</div>
+      <h3>Booking confirmed.</h3>
+      <p>${room.name} is booked for ${esc(name)}, ${formatDate(booking.checkIn)} – ${formatDate(booking.checkOut)}. Booking ID ${booking.id}.</p>
       <div class="pay-receipt">
-        <div class="row"><span>Paid via</span><span>${booking.paymentMethod} (${booking.paymentDisplay})</span></div>
+        <div class="row"><span>Paid via</span><span>${esc(booking.paymentMethod)} (${esc(booking.paymentDisplay)})</span></div>
         <div class="row"><span>Transaction ID</span><span>${txnId}</span></div>
         <div class="row"><span>Amount</span><span>${formatCurrency(total)}</span></div>
-        <div class="row muted"><span>Status</span><span style="color:var(--green); font-weight:700;">Paid</span></div>
+        <div class="row muted"><span>Status</span><span style="color:var(--sage)">Paid</span></div>
       </div>
-      <button class="btn btn-primary btn-block" id="modalDoneBtn">Make Another Booking</button>
+      <div class="modal-actions">
+        <button class="btn btn-ghost btn-block" id="modalSeeBtn">See on dashboard</button>
+        <button class="btn btn-ink btn-block" id="modalDoneBtn">Make another booking</button>
+      </div>
     </div>`;
   document.getElementById("modalDoneBtn").addEventListener("click", closeBookingModal);
+  document.getElementById("modalSeeBtn").addEventListener("click", () => { closeBookingModal(); switchView("dashboard"); });
 
+  confetti();
   showToast(`Payment successful — booking confirmed for ${room.name}`);
   renderRooms();
   renderBookingsView();
@@ -386,39 +481,54 @@ function cancelBooking(id) {
   if (!booking || booking.status === "cancelled") return;
   booking.status = "cancelled";
   saveBookings(bookings);
-  showToast("Booking cancelled");
+  showToast(`Booking ${id} cancelled`);
   renderRooms();
   renderBookingsView();
   renderDashboard();
 }
 
 // ---------- Tables ----------
-function bookingRowHtml(b, readonly) {
+const AV_COLORS = ["#27305c", "#c8643a", "#5d8a6e", "#6b4a7a", "#3d6d7a", "#a47c3a"];
+function avatar(name) {
+  const initials = String(name).trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+  let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `<span class="av" style="background:${AV_COLORS[h % AV_COLORS.length]}">${esc(initials)}</span>`;
+}
+
+function bookingRowHtml(b, readonly, i = 0) {
   const room = ROOMS.find((r) => r.id === b.roomId);
-  return `<tr class="${b.status === "cancelled" ? "cancelled" : ""}">
-    <td>${b.id}</td>
-    <td>${b.guestName}</td>
-    <td>${room ? room.name : b.roomId}</td>
+  return `<tr class="${b.status === "cancelled" ? "cancelled" : ""}" data-row="${esc(b.id)}" style="animation-delay:${i * 45}ms">
+    <td class="bid">${esc(b.id)}</td>
+    <td><span class="guest">${avatar(b.guestName)}${esc(b.guestName)}</span></td>
+    <td>${room ? room.name : esc(b.roomId)}</td>
     <td>${formatDate(b.checkIn)}</td>
     <td>${formatDate(b.checkOut)}</td>
     <td>${formatCurrency(b.totalPrice)}</td>
-    <td><span class="status-pill ${b.status}">${b.status}</span></td>
-    ${readonly ? "" : `<td>${b.status === "confirmed" ? `<button class="btn btn-outline btn-sm" data-cancel="${b.id}">Cancel</button>` : "—"}</td>`}
+    <td><span class="status-pill ${esc(b.status)}">${esc(b.status)}</span></td>
+    ${readonly ? "" : `<td>${b.status === "confirmed" ? `<button class="btn btn-ghost btn-sm" data-cancel="${esc(b.id)}">Cancel</button>` : "—"}</td>`}
   </tr>`;
 }
 
 function renderBookingsView() {
   const table = document.getElementById("bookingsTable");
-  const bookings = [...loadBookings()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  const q = bookingQuery.trim().toLowerCase();
+  const bookings = [...loadBookings()]
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+    .filter((b) => bookingFilter === "all" || b.status === bookingFilter)
+    .filter((b) => !q || b.guestName.toLowerCase().includes(q) || b.id.toLowerCase().includes(q));
   if (!bookings.length) {
-    table.innerHTML = `<tbody><tr><td class="empty-state">No bookings yet.</td></tr></tbody>`;
+    table.innerHTML = `<tbody><tr><td class="empty-state">${q || bookingFilter !== "all" ? "No bookings match that." : "No bookings yet."}</td></tr></tbody>`;
     return;
   }
   table.innerHTML = `
     <thead><tr><th>ID</th><th>Guest</th><th>Room</th><th>Check-in</th><th>Check-out</th><th>Total</th><th>Status</th><th></th></tr></thead>
-    <tbody>${bookings.map((b) => bookingRowHtml(b, false)).join("")}</tbody>`;
+    <tbody>${bookings.map((b, i) => bookingRowHtml(b, false, i)).join("")}</tbody>`;
   table.querySelectorAll("button[data-cancel]").forEach((btn) =>
-    btn.addEventListener("click", () => cancelBooking(btn.dataset.cancel))
+    btn.addEventListener("click", () => {
+      const row = btn.closest("tr");
+      row.classList.add("leaving");
+      setTimeout(() => cancelBooking(btn.dataset.cancel), reduceMotion ? 0 : 380);
+    })
   );
 }
 
@@ -426,25 +536,70 @@ function renderBookingsView() {
 function computeDashboardStats(bookings) {
   const today = todayISO();
   const active = bookings.filter((b) => b.status !== "cancelled");
-  const occupiedToday = new Set(
+  const occupiedRooms = new Set(
     active.filter((b) => b.checkIn <= today && today < b.checkOut).map((b) => b.roomId)
-  ).size;
+  );
+  const occupiedToday = occupiedRooms.size;
   const occupancy = Math.round((occupiedToday / ROOMS.length) * 100);
   const weekEnd = isoDate(addDays(new Date(), 7));
   const bookingsThisWeek = active.filter((b) => b.checkIn >= today && b.checkIn < weekEnd).length;
   const roomsAvailableToday = ROOMS.length - occupiedToday;
   const revenue = active.reduce((sum, b) => sum + b.totalPrice, 0);
-  return { occupancy, bookingsThisWeek, roomsAvailableToday, revenue };
+  return { occupancy, bookingsThisWeek, roomsAvailableToday, revenue, occupiedRooms };
 }
 
 function renderDashboard() {
   const bookings = loadBookings();
   const stats = computeDashboardStats(bookings);
-  document.getElementById("dashStats").innerHTML = `
-    <div class="stat-card"><div class="stat-label"><svg class="icon"><use href="#icon-chart"/></svg> Occupancy</div><div class="stat-value">${stats.occupancy}%</div></div>
-    <div class="stat-card"><div class="stat-label"><svg class="icon"><use href="#icon-calendar"/></svg> Bookings This Week</div><div class="stat-value">${stats.bookingsThisWeek}</div></div>
-    <div class="stat-card"><div class="stat-label"><svg class="icon"><use href="#icon-bed"/></svg> Rooms Available Today</div><div class="stat-value">${stats.roomsAvailableToday}</div></div>
-    <div class="stat-card"><div class="stat-label"><svg class="icon"><use href="#icon-cash"/></svg> Revenue (mock)</div><div class="stat-value">${formatCurrency(stats.revenue)}</div></div>`;
+  const today = todayISO();
+
+  // ring + floor map
+  const ring = document.getElementById("ringFg");
+  requestAnimationFrame(() => { ring.style.strokeDashoffset = 314.16 * (1 - stats.occupancy / 100); });
+  countUp(document.getElementById("ringValue"), stats.occupancy, { suffix: "%" });
+  const active = bookings.filter((b) => b.status !== "cancelled" && b.checkIn <= today && today < b.checkOut);
+  const floor = document.getElementById("floorMap");
+  floor.innerHTML = [...ROOMS].reverse().map((r) => {
+    const g = active.find((b) => b.roomId === r.id);
+    return `<div class="fw" data-room="${r.id}" title="${r.name}${g ? " — " + esc(g.guestName) : " — free tonight"}"><b>${ROOM_NO[r.id]}</b>${g ? esc(g.guestName.split(" ")[0]) : "Free"}</div>`;
+  }).join("");
+  // switch the lights on one by one
+  floor.querySelectorAll(".fw").forEach((el, i) => {
+    if (stats.occupiedRooms.has(el.dataset.room)) setTimeout(() => el.classList.add("on"), reduceMotion ? 0 : 250 + i * 160);
+  });
+
+  const statsEl = document.getElementById("dashStats");
+  if (!statsEl.children.length) {
+    statsEl.innerHTML = `
+      <div class="stat-card rise"><div class="stat-label"><svg class="icon"><use href="#icon-calendar"/></svg> Arriving this week</div><div class="stat-value" id="sWeek">0</div></div>
+      <div class="stat-card rise" style="animation-delay:80ms"><div class="stat-label"><svg class="icon"><use href="#icon-bed"/></svg> Free tonight</div><div class="stat-value" id="sFree">0</div></div>
+      <div class="stat-card rise" style="animation-delay:160ms"><div class="stat-label"><svg class="icon"><use href="#icon-chart"/></svg> Occupancy</div><div class="stat-value" id="sOcc">0%</div></div>
+      <div class="stat-card rise" style="animation-delay:240ms"><div class="stat-label"><svg class="icon"><use href="#icon-cash"/></svg> Revenue (mock)</div><div class="stat-value" id="sRev">₹0</div></div>`;
+  }
+  countUp(document.getElementById("sWeek"), stats.bookingsThisWeek);
+  countUp(document.getElementById("sFree"), stats.roomsAvailableToday);
+  countUp(document.getElementById("sOcc"), stats.occupancy, { suffix: "%" });
+  countUp(document.getElementById("sRev"), stats.revenue, { prefix: "₹" });
+
+  // sidebar card
+  document.getElementById("sideCard").innerHTML = `Tonight<b>${stats.occupiedRooms.size} of ${ROOMS.length}</b>rooms occupied<div class="bar"><i style="width:0"></i></div>`;
+  requestAnimationFrame(() => setTimeout(() => { const i = document.querySelector("#sideCard .bar i"); if (i) i.style.width = stats.occupancy + "%"; }, 50));
+
+  // arrivals & departures
+  const arr = bookings.filter((b) => b.status !== "cancelled" && b.checkIn === today);
+  const dep = bookings.filter((b) => b.status !== "cancelled" && b.checkOut === today);
+  const next = bookings.filter((b) => b.status !== "cancelled" && b.checkIn > today).sort((a, b) => (a.checkIn > b.checkIn ? 1 : -1)).slice(0, 3);
+  const item = (b, kind, i) => {
+    const room = ROOMS.find((r) => r.id === b.roomId);
+    return `<div class="ad-item rise" style="animation-delay:${i * 70}ms"><span class="ad-ic ${kind === "out" ? "out" : "in"}"><svg class="icon"><use href="#icon-${kind === "out" ? "out" : "in"}"/></svg></span>
+      <div><b>${esc(b.guestName)}</b><span>${room ? room.short : ""} · ${b.nights} night${b.nights > 1 ? "s" : ""}</span></div>
+      <em>${kind === "in" ? "Arriving" : kind === "out" ? "Leaving" : formatDate(b.checkIn)}</em></div>`;
+  };
+  const list = [...arr.map((b) => ["in", b]), ...dep.map((b) => ["out", b])];
+  document.getElementById("adDate").textContent = formatDate(today);
+  document.getElementById("arrDep").innerHTML =
+    (list.length ? list.map(([k, b], i) => item(b, k, i)).join("") : `<div class="ad-empty">No arrivals or departures today.</div>`) +
+    (next.length ? `<div class="ad-empty" style="padding:12px 8px 4px;text-align:left">Coming up</div>` + next.map((b, i) => item(b, "next", i + list.length)).join("") : "");
 
   const recent = [...bookings].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 5);
   const recentTable = document.getElementById("dashRecentTable");
@@ -453,14 +608,34 @@ function renderDashboard() {
   } else {
     recentTable.innerHTML = `
       <thead><tr><th>ID</th><th>Guest</th><th>Room</th><th>Check-in</th><th>Check-out</th><th>Total</th><th>Status</th></tr></thead>
-      <tbody>${recent.map((b) => bookingRowHtml(b, true)).join("")}</tbody>`;
+      <tbody>${recent.map((b, i) => bookingRowHtml(b, true, i)).join("")}</tbody>`;
   }
 }
 
 // ---------- View switching ----------
+function moveGlider() {
+  const active = document.querySelector(".app-tab.active");
+  const glider = document.querySelector(".tab-glider");
+  if (!active || !glider) return;
+  const narrow = window.matchMedia("(max-width: 860px)").matches;
+  glider.style.transform = narrow ? `translateX(${active.offsetLeft}px)` : `translateY(${active.offsetTop}px)`;
+}
+
 function switchView(name) {
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
   document.querySelectorAll(".app-tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
+  moveGlider();
+  const titles = { dashboard: greeting(), rooms: "Who's checking in?", bookings: "The guest book" };
+  document.getElementById("topHi").textContent = titles[name];
+  if (name === "dashboard") renderDashboard();
+  if (name === "bookings") renderBookingsView();
+  if (name === "rooms") renderRooms();
+  window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 
 // ---------- Toast ----------
@@ -470,20 +645,36 @@ function showToast(msg) {
   toast.textContent = msg;
   toast.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove("show"), 2400);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
 }
 
 // ---------- Init ----------
 document.addEventListener("DOMContentLoaded", () => {
   seedBookingsIfEmpty();
 
+  document.getElementById("topDate").textContent = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
+  document.getElementById("topHi").textContent = greeting();
+
   document.getElementById("appTabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".app-tab");
     if (btn) switchView(btn.dataset.view);
   });
+  document.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.goto)));
+  document.getElementById("newBookingBtn").addEventListener("click", () => switchView("rooms"));
   document.getElementById("modalOverlay").addEventListener("click", (e) => {
     if (e.target.id === "modalOverlay") closeBookingModal();
   });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeBookingModal(); });
+  window.addEventListener("resize", moveGlider);
+
+  document.getElementById("bookingFilters").addEventListener("click", (e) => {
+    const c = e.target.closest(".chip");
+    if (!c) return;
+    bookingFilter = c.dataset.f;
+    document.querySelectorAll("#bookingFilters .chip").forEach((x) => x.classList.toggle("on", x === c));
+    renderBookingsView();
+  });
+  document.getElementById("bookingSearch").addEventListener("input", (e) => { bookingQuery = e.target.value; renderBookingsView(); });
 
   const checkInInput = document.getElementById("searchCheckIn");
   const checkOutInput = document.getElementById("searchCheckOut");
@@ -506,4 +697,5 @@ document.addEventListener("DOMContentLoaded", () => {
   runSearch(checkInInput.value, checkOutInput.value, parseInt(guestsInput.value, 10));
   renderBookingsView();
   renderDashboard();
+  moveGlider();
 });
