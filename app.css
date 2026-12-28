@@ -264,3 +264,15 @@ tr.leaving { animation: leave 0.5s var(--ease) forwards !important; }
   .sb-arrow { display: none; }
   .search-bar .btn { flex: 1; }
 }
+
+/* ---------- Demo note, booking details ---------- */
+.demo-note { margin: 0 0 20px; padding: 10px 16px; border-radius: 12px; background: #ffe9c4; color: #4a3310; font-size: 0.86rem; line-height: 1.5; }
+.row-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.contact-links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 16px; }
+.contact-links a { text-decoration: underline; }
+.edit-total { margin: 14px 0; font-weight: 600; }
+#editForm select, #editForm input { width: 100%; box-sizing: border-box; }
+.modal .form-stack { grid-template-columns: minmax(0, 1fr); }
+.modal .pay-row-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.modal .field { min-width: 0; }
+.modal .field input, .modal .field select { min-width: 0; max-width: 100%; box-sizing: border-box; }

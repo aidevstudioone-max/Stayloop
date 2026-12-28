@@ -42,6 +42,27 @@ function calcNights(checkIn, checkOut) {
   const ms = new Date(checkOut) - new Date(checkIn);
   return Math.max(1, Math.round(ms / 86400000));
 }
+// Room income for one month ("2026-12"), counting only the nights slept in that month.
+function monthRevenue(bookings, monthKey) {
+  return bookings.filter((b) => b.status !== "cancelled").reduce((sum, b) => {
+    let nights = 0;
+    for (let d = new Date(b.checkIn + "T00:00:00"); isoDate(d) < b.checkOut; d = addDays(d, 1)) if (isoDate(d).startsWith(monthKey)) nights++;
+    return sum + (b.totalPrice / b.nights) * nights;
+  }, 0);
+}
+const isFinished = (b) => b.checkOut <= todayISO();
+function validPhone(phone) {
+  const digits = phone.replace(/\D/g, "");
+  return /^\+?[\d\s().-]+$/.test(phone) && digits.length >= 10 && digits.length <= 15;
+}
+const validEmail = (email) => /^\S+@\S+\.\S+$/.test(email);
+function expiryProblem(expiry) {
+  const m = /^(\d{2})\/(\d{2})$/.exec(expiry);
+  if (!m || +m[1] < 1 || +m[1] > 12) return "Enter the expiry as MM/YY";
+  return `20${m[2]}-${m[1]}` < todayISO().slice(0, 7) ? "That card has expired" : "";
+}
+// The demo takes only this well-known test number, so nobody's real card is ever used.
+const TEST_CARD = "4111111111111111";
 function formatDate(iso) {
   const d = new Date(iso + "T00:00:00");
   return d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
@@ -79,10 +100,10 @@ function seedBookingsIfEmpty() {
 function datesOverlap(aStart, aEnd, bStart, bEnd) {
   return aStart < bEnd && bStart < aEnd;
 }
-function isRoomAvailable(roomId, checkIn, checkOut) {
+function isRoomAvailable(roomId, checkIn, checkOut, exceptId) {
   const bookings = loadBookings();
   return !bookings.some(
-    (b) => b.roomId === roomId && b.status !== "cancelled" && datesOverlap(checkIn, checkOut, b.checkIn, b.checkOut)
+    (b) => b.id !== exceptId && b.roomId === roomId && b.status !== "cancelled" && datesOverlap(checkIn, checkOut, b.checkIn, b.checkOut)
   );
 }
 function generateBookingId() {
@@ -219,6 +240,10 @@ function runSearch(checkIn, checkOut, guests) {
     showToast("Check-out must be after check-in");
     return;
   }
+  if (checkIn < todayISO()) {
+    showToast("Check-in cannot be in the past");
+    return;
+  }
   currentSearch = { checkIn, checkOut, guests };
   renderRooms();
 }
@@ -234,8 +259,10 @@ function openBookingModal(roomId) {
     showToast("Please search dates first");
     return;
   }
+  clearTimeout(payTimer);
   const room = ROOMS.find((r) => r.id === roomId);
-  const nights = calcNights(currentSearch.checkIn, currentSearch.checkOut);
+  const stay = { ...currentSearch };
+  const nights = calcNights(stay.checkIn, stay.checkOut);
   const total = nights * room.price;
 
   document.getElementById("modalBody").innerHTML = `
@@ -271,34 +298,44 @@ function openBookingModal(roomId) {
     const name = document.getElementById("guestName").value.trim();
     const email = document.getElementById("guestEmail").value.trim();
     const phone = document.getElementById("guestPhone").value.trim();
-    if (!name || !/^\S+@\S+\.\S+$/.test(email) || !phone) {
+    if (!name || !validEmail(email)) {
       showToast("Please fill in all fields with a valid email");
       return;
     }
-    openPaymentStep(room, name, email, phone, nights, total);
+    if (!validPhone(phone)) {
+      showToast("Enter a phone number with at least 10 digits");
+      return;
+    }
+    openPaymentStep(room, name, email, phone, nights, total, stay);
   });
 
   document.getElementById("modalOverlay").classList.add("open");
   setTimeout(() => document.getElementById("guestName")?.focus(), 300);
 }
 
+// Closing the window while a payment is running stops it, so no booking is made.
+let payTimer;
 function closeBookingModal() {
+  if (document.querySelector("#payBtn.loading")) showToast("Payment stopped. No booking was made.");
+  clearTimeout(payTimer);
+  document.getElementById("payBtn")?.classList.remove("loading");
   document.getElementById("modalOverlay").classList.remove("open");
 }
 
 // ---------- Payment step ----------
-function openPaymentStep(room, name, email, phone, nights, total) {
+function openPaymentStep(room, name, email, phone, nights, total, stay) {
   document.getElementById("modalBody").innerHTML = `
     <div class="modal-step">
     ${stepper(1)}
     <div class="modal-head">
-      <h3>Secure payment</h3>
+      <h3>Demo payment</h3>
       <button class="modal-close" id="modalCloseBtn" aria-label="Close"><svg class="icon"><use href="#icon-close"/></svg></button>
     </div>
     <div class="modal-summary">
       <div class="row"><span>${room.name}</span><span>${nights} night${nights > 1 ? "s" : ""}</span></div>
       <div class="row total"><span>Amount payable</span><span>${formatCurrency(total)}</span></div>
     </div>
+    <p class="demo-note"><strong>Never enter a real card here.</strong> This demo takes only the test card already filled in. Nothing is charged.</p>
     <div class="pay-methods" id="payMethods">
       <button type="button" class="pay-method-tab active" data-method="card"><svg class="icon"><use href="#icon-cash"/></svg> Card</button>
       <button type="button" class="pay-method-tab" data-method="upi"><svg class="icon"><use href="#icon-cash"/></svg> UPI</button>
@@ -309,20 +346,20 @@ function openPaymentStep(room, name, email, phone, nights, total) {
         <div class="form-stack">
           <div class="field pay-input-wrap">
             <label for="cardNumber">Card number</label>
-            <input type="text" id="cardNumber" inputmode="numeric" placeholder="1234 5678 9012 3456" maxlength="19" autocomplete="cc-number">
+            <input type="text" id="cardNumber" inputmode="numeric" value="4111 1111 1111 1111" maxlength="19" autocomplete="off">
             <span class="card-brand-badge" id="cardBrandBadge"></span>
           </div>
-          <div class="field"><label for="cardName">Name on card</label><input type="text" id="cardName" placeholder="As printed on card" autocomplete="cc-name"></div>
+          <div class="field"><label for="cardName">Name on card</label><input type="text" id="cardName" value="Test Card" autocomplete="off"></div>
           <div class="pay-row-2">
-            <div class="field"><label for="cardExpiry">Expiry</label><input type="text" id="cardExpiry" inputmode="numeric" placeholder="MM/YY" maxlength="5" autocomplete="cc-exp"></div>
-            <div class="field"><label for="cardCvv">CVV</label><input type="password" id="cardCvv" inputmode="numeric" placeholder="•••" maxlength="3" autocomplete="cc-csc"></div>
+            <div class="field"><label for="cardExpiry">Expiry</label><input type="text" id="cardExpiry" inputmode="numeric" placeholder="MM/YY" value="12/${String((new Date().getFullYear() + 2) % 100).padStart(2, "0")}" maxlength="5" autocomplete="off"></div>
+            <div class="field"><label for="cardCvv">CVV</label><input type="text" id="cardCvv" inputmode="numeric" value="123" maxlength="3" autocomplete="off"></div>
           </div>
         </div>
       </div>
       <div class="pay-panel" data-panel="upi">
         <div class="form-stack">
-          <div class="field"><label for="upiId">UPI ID</label><input type="text" id="upiId" placeholder="yourname@okhdfcbank"></div>
-          <p class="pay-hint">You'll get a payment request on your UPI app to approve.</p>
+          <div class="field"><label for="upiId">UPI ID</label><input type="text" id="upiId" value="guest@demo" autocomplete="off"></div>
+          <p class="pay-hint">Demo only. No request is sent to any UPI app.</p>
         </div>
       </div>
       <div class="pay-panel" data-panel="netbanking">
@@ -347,7 +384,7 @@ function openPaymentStep(room, name, email, phone, nights, total) {
           <span class="spinner"><span class="spinner-ring"></span></span>
         </button>
       </div>
-      <div class="pay-trust"><svg class="icon"><use href="#icon-lock"/></svg> 256-bit encrypted · Secured by StayloopPay Gateway (demo)</div>
+      <div class="pay-trust"><svg class="icon"><use href="#icon-lock"/></svg> Demo: no payment company is connected</div>
     </form>
     </div>`;
 
@@ -389,11 +426,17 @@ function openPaymentStep(room, name, email, phone, nights, total) {
       const expiry = cardExpiryInput.value;
       const cvv = document.getElementById("cardCvv").value;
       const cardName = document.getElementById("cardName").value.trim();
-      if (num.length !== 16 || !/^\d{2}\/\d{2}$/.test(expiry) || cvv.length !== 3 || !cardName) {
-        showToast("Please enter valid card details");
+      if (num !== TEST_CARD) {
+        cardNumberInput.value = "4111 1111 1111 1111";
+        showToast("This demo takes only the test card, so it has been put back");
         return;
       }
-      paymentDetail = { method: "Card", display: `Card ending ${num.slice(-4)}` };
+      const problem = expiryProblem(expiry) || (cvv.length !== 3 || !cardName ? "Please fill in the card details" : "");
+      if (problem) {
+        showToast(problem);
+        return;
+      }
+      paymentDetail = { method: "Card", display: "test card" };
     } else if (activeMethod === "upi") {
       const upi = document.getElementById("upiId").value.trim();
       if (!/^[\w.\-]+@[\w.\-]+$/.test(upi)) {
@@ -413,17 +456,33 @@ function openPaymentStep(room, name, email, phone, nights, total) {
     const payBtn = document.getElementById("payBtn");
     payBtn.classList.add("loading");
     payBtn.disabled = true;
-    setTimeout(() => {
-      confirmBooking(room, name, email, phone, nights, total, paymentDetail);
+    clearTimeout(payTimer);
+    payTimer = setTimeout(() => {
+      payBtn.classList.remove("loading");
+      confirmBooking(room, name, email, phone, nights, total, paymentDetail, stay);
     }, 1400);
   });
 }
 
 function generateTransactionId() {
-  return "TXN" + Date.now().toString().slice(-8) + Math.floor(10 + Math.random() * 90);
+  return "DEMO-" + Date.now().toString().slice(-8) + Math.floor(10 + Math.random() * 90);
 }
 
-function confirmBooking(room, name, email, phone, nights, total, paymentDetail) {
+function confirmBooking(room, name, email, phone, nights, total, paymentDetail, stay) {
+  // Someone else may have taken the room while this guest was filling in the form.
+  if (!isRoomAvailable(room.id, stay.checkIn, stay.checkOut)) {
+    document.getElementById("modalBody").innerHTML = `
+      <div class="modal-step confirm-view">
+        <h3>That room has just been taken</h3>
+        <p>${room.name} was booked by someone else for ${formatDate(stay.checkIn)} – ${formatDate(stay.checkOut)}. No booking was made and nothing was charged.</p>
+        <div class="modal-actions"><button class="btn btn-ink btn-block" id="modalDoneBtn">See free rooms</button></div>
+      </div>`;
+    document.getElementById("modalDoneBtn").addEventListener("click", closeBookingModal);
+    renderRooms();
+    renderBookingsView();
+    renderDashboard();
+    return;
+  }
   const bookings = loadBookings();
   const txnId = generateTransactionId();
   const booking = {
@@ -432,9 +491,9 @@ function confirmBooking(room, name, email, phone, nights, total, paymentDetail) 
     guestName: name,
     guestEmail: email,
     guestPhone: phone,
-    checkIn: currentSearch.checkIn,
-    checkOut: currentSearch.checkOut,
-    guests: currentSearch.guests,
+    checkIn: stay.checkIn,
+    checkOut: stay.checkOut,
+    guests: stay.guests,
     nights,
     totalPrice: total,
     status: "confirmed",
@@ -458,7 +517,7 @@ function confirmBooking(room, name, email, phone, nights, total, paymentDetail) 
         <div class="row"><span>Paid via</span><span>${esc(booking.paymentMethod)} (${esc(booking.paymentDisplay)})</span></div>
         <div class="row"><span>Transaction ID</span><span>${txnId}</span></div>
         <div class="row"><span>Amount</span><span>${formatCurrency(total)}</span></div>
-        <div class="row muted"><span>Status</span><span style="color:var(--sage)">Paid</span></div>
+        <div class="row muted"><span>Status</span><span style="color:var(--sage)">Paid (demo, nothing charged)</span></div>
       </div>
       <div class="modal-actions">
         <button class="btn btn-ghost btn-block" id="modalSeeBtn">See on dashboard</button>
@@ -469,22 +528,123 @@ function confirmBooking(room, name, email, phone, nights, total, paymentDetail) 
   document.getElementById("modalSeeBtn").addEventListener("click", () => { closeBookingModal(); switchView("dashboard"); });
 
   confetti();
-  showToast(`Payment successful — booking confirmed for ${room.name}`);
+  showToast(`Booking confirmed for ${room.name}`);
   renderRooms();
   renderBookingsView();
   renderDashboard();
 }
 
-function cancelBooking(id) {
-  const bookings = loadBookings();
-  const booking = bookings.find((b) => b.id === id);
-  if (!booking || booking.status === "cancelled") return;
-  booking.status = "cancelled";
-  saveBookings(bookings);
-  showToast(`Booking ${id} cancelled`);
+function refreshAll() {
   renderRooms();
   renderBookingsView();
   renderDashboard();
+}
+function cancelBooking(id) {
+  const bookings = loadBookings();
+  const booking = bookings.find((b) => b.id === id);
+  if (!booking || booking.status === "cancelled" || isFinished(booking)) return;
+  booking.status = "cancelled";
+  saveBookings(bookings);
+  showToast(`Booking ${id} cancelled. Press Restore to undo.`);
+  refreshAll();
+}
+function restoreBooking(id) {
+  const bookings = loadBookings();
+  const booking = bookings.find((b) => b.id === id);
+  if (!booking || booking.status !== "cancelled" || isFinished(booking)) return;
+  if (!isRoomAvailable(booking.roomId, booking.checkIn, booking.checkOut, id)) {
+    showToast("That room has since been booked by someone else for those nights");
+    return;
+  }
+  booking.status = "confirmed";
+  saveBookings(bookings);
+  showToast(`Booking ${id} restored`);
+  refreshAll();
+}
+
+// ---------- Booking details: contact, changes ----------
+function openBookingDetails(id) {
+  const b = loadBookings().find((x) => x.id === id);
+  if (!b) return;
+  clearTimeout(payTimer);
+  const locked = b.status === "cancelled" || isFinished(b);
+  const off = locked ? "disabled" : "";
+  document.getElementById("modalBody").innerHTML = `
+    <div class="modal-step">
+    <div class="modal-head">
+      <h3>Booking ${esc(b.id)}</h3>
+      <button class="modal-close" id="modalCloseBtn" aria-label="Close"><svg class="icon"><use href="#icon-close"/></svg></button>
+    </div>
+    <p class="contact-links"><a href="tel:${esc(b.guestPhone.replace(/[^\d+]/g, ""))}">${esc(b.guestPhone)}</a><a href="mailto:${esc(b.guestEmail)}">${esc(b.guestEmail)}</a></p>
+    <form id="editForm">
+      <div class="form-stack">
+        <div class="field"><label for="edName">Guest name</label><input type="text" id="edName" value="${esc(b.guestName)}" required ${off}></div>
+        <div class="field"><label for="edPhone">Phone</label><input type="tel" id="edPhone" value="${esc(b.guestPhone)}" required ${off}></div>
+        <div class="field"><label for="edEmail">Email</label><input type="email" id="edEmail" value="${esc(b.guestEmail)}" required ${off}></div>
+        <div class="field"><label for="edRoom">Room</label><select id="edRoom" ${off}>${ROOMS.map((r) => `<option value="${r.id}" ${r.id === b.roomId ? "selected" : ""}>${r.name} · up to ${r.capacity} · ${formatCurrency(r.price)}</option>`).join("")}</select></div>
+        <div class="pay-row-2">
+          <div class="field"><label for="edIn">Check-in</label><input type="date" id="edIn" value="${esc(b.checkIn)}" required ${off}></div>
+          <div class="field"><label for="edOut">Check-out</label><input type="date" id="edOut" value="${esc(b.checkOut)}" required ${off}></div>
+        </div>
+        <div class="field"><label for="edGuests">Guests</label><input type="number" id="edGuests" min="1" max="8" value="${Number(b.guests) || 1}" required ${off}></div>
+      </div>
+      <p class="edit-total" id="edTotal"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost btn-block" id="modalCancelBtn">Close</button>
+        ${locked ? "" : `<button type="submit" class="btn btn-ink btn-block">Save changes</button>`}
+      </div>
+    </form>
+    </div>`;
+  const val = (x) => document.getElementById(x).value.trim();
+  const newTotal = () => {
+    const same = val("edRoom") === b.roomId && val("edIn") === b.checkIn && val("edOut") === b.checkOut;
+    if (same) return b.totalPrice;
+    return val("edIn") && val("edOut") > val("edIn") ? calcNights(val("edIn"), val("edOut")) * ROOMS.find((r) => r.id === val("edRoom")).price : null;
+  };
+  const showTotal = () => {
+    const t = newTotal();
+    const diff = t === null ? 0 : t - b.totalPrice;
+    document.getElementById("edTotal").textContent =
+      t === null ? "Check-out must be after check-in" :
+      `Total ${formatCurrency(t)}${diff > 0 ? `. ${formatCurrency(diff)} more to collect` : diff < 0 ? `. ${formatCurrency(-diff)} to refund` : ""}${b.status === "cancelled" ? " · Cancelled" : isFinished(b) ? " · Stay finished" : ""}`;
+  };
+  showTotal();
+  document.getElementById("editForm").addEventListener("input", showTotal);
+  document.getElementById("modalCloseBtn").addEventListener("click", closeBookingModal);
+  document.getElementById("modalCancelBtn").addEventListener("click", closeBookingModal);
+  document.getElementById("editForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (locked) return;
+    const next = { guestName: val("edName"), guestPhone: val("edPhone"), guestEmail: val("edEmail"), roomId: val("edRoom"), checkIn: val("edIn"), checkOut: val("edOut"), guests: parseInt(val("edGuests"), 10) || 1 };
+    const room = ROOMS.find((r) => r.id === next.roomId);
+    const problem =
+      !next.guestName || !validEmail(next.guestEmail) ? "Enter a name and a valid email" :
+      !validPhone(next.guestPhone) ? "Enter a phone number with at least 10 digits" :
+      !(next.checkOut > next.checkIn) ? "Check-out must be after check-in" :
+      next.checkIn !== b.checkIn && next.checkIn < todayISO() ? "Check-in cannot move into the past" :
+      next.checkOut < todayISO() ? "Check-out cannot be in the past" :
+      next.guests > room.capacity ? `${room.name} takes up to ${room.capacity} guests` :
+      !isRoomAvailable(next.roomId, next.checkIn, next.checkOut, b.id) ? `${room.name} is taken for some of those nights` : "";
+    if (problem) {
+      showToast(problem);
+      return;
+    }
+    const total = newTotal();
+    const list = loadBookings();
+    const saved = list.find((x) => x.id === b.id);
+    if (!saved || saved.status === "cancelled") {
+      showToast("This booking was cancelled in another window");
+      closeBookingModal();
+      refreshAll();
+      return;
+    }
+    Object.assign(saved, next, { nights: calcNights(next.checkIn, next.checkOut), totalPrice: total });
+    saveBookings(list);
+    closeBookingModal();
+    refreshAll();
+    showToast(`Booking ${b.id} updated`);
+  });
+  document.getElementById("modalOverlay").classList.add("open");
 }
 
 // ---------- Tables ----------
@@ -505,7 +665,7 @@ function bookingRowHtml(b, readonly, i = 0) {
     <td>${formatDate(b.checkOut)}</td>
     <td>${formatCurrency(b.totalPrice)}</td>
     <td><span class="status-pill ${esc(b.status)}">${esc(b.status)}</span></td>
-    ${readonly ? "" : `<td>${b.status === "confirmed" ? `<button class="btn btn-ghost btn-sm" data-cancel="${esc(b.id)}">Cancel</button>` : "—"}</td>`}
+    ${readonly ? "" : `<td><div class="row-actions"><button class="btn btn-ghost btn-sm" data-open="${esc(b.id)}">${isFinished(b) || b.status === "cancelled" ? "View" : "View or change"}</button>${isFinished(b) ? "" : b.status === "confirmed" ? `<button class="btn btn-ghost btn-sm" data-cancel="${esc(b.id)}">Cancel</button>` : `<button class="btn btn-ghost btn-sm" data-restore="${esc(b.id)}">Restore</button>`}</div></td>`}
   </tr>`;
 }
 
@@ -517,14 +677,18 @@ function renderBookingsView() {
     .filter((b) => bookingFilter === "all" || b.status === bookingFilter)
     .filter((b) => !q || b.guestName.toLowerCase().includes(q) || b.id.toLowerCase().includes(q));
   if (!bookings.length) {
-    table.innerHTML = `<tbody><tr><td class="empty-state">${q || bookingFilter !== "all" ? "No bookings match that." : "No bookings yet."}</td></tr></tbody>`;
+    table.innerHTML = `<tbody><tr><td class="empty-state">${q || bookingFilter !== "all" ? "No bookings match that." : "No bookings yet. Press New booking to add the first one."}</td></tr></tbody>`;
     return;
   }
   table.innerHTML = `
     <thead><tr><th>ID</th><th>Guest</th><th>Room</th><th>Check-in</th><th>Check-out</th><th>Total</th><th>Status</th><th></th></tr></thead>
     <tbody>${bookings.map((b, i) => bookingRowHtml(b, false, i)).join("")}</tbody>`;
+  table.querySelectorAll("button[data-open]").forEach((btn) => btn.addEventListener("click", () => openBookingDetails(btn.dataset.open)));
+  table.querySelectorAll("button[data-restore]").forEach((btn) => btn.addEventListener("click", () => restoreBooking(btn.dataset.restore)));
   table.querySelectorAll("button[data-cancel]").forEach((btn) =>
     btn.addEventListener("click", () => {
+      const b = loadBookings().find((x) => x.id === btn.dataset.cancel);
+      if (!b || !confirm(`Cancel ${b.guestName}'s booking, ${formatDate(b.checkIn)} – ${formatDate(b.checkOut)}? The room becomes free for others.`)) return;
       const row = btn.closest("tr");
       row.classList.add("leaving");
       setTimeout(() => cancelBooking(btn.dataset.cancel), reduceMotion ? 0 : 380);
@@ -544,7 +708,7 @@ function computeDashboardStats(bookings) {
   const weekEnd = isoDate(addDays(new Date(), 7));
   const bookingsThisWeek = active.filter((b) => b.checkIn >= today && b.checkIn < weekEnd).length;
   const roomsAvailableToday = ROOMS.length - occupiedToday;
-  const revenue = active.reduce((sum, b) => sum + b.totalPrice, 0);
+  const revenue = monthRevenue(bookings, today.slice(0, 7));
   return { occupancy, bookingsThisWeek, roomsAvailableToday, revenue, occupiedRooms };
 }
 
@@ -574,7 +738,7 @@ function renderDashboard() {
       <div class="stat-card rise"><div class="stat-label"><svg class="icon"><use href="#icon-calendar"/></svg> Arriving this week</div><div class="stat-value" id="sWeek">0</div></div>
       <div class="stat-card rise" style="animation-delay:80ms"><div class="stat-label"><svg class="icon"><use href="#icon-bed"/></svg> Free tonight</div><div class="stat-value" id="sFree">0</div></div>
       <div class="stat-card rise" style="animation-delay:160ms"><div class="stat-label"><svg class="icon"><use href="#icon-chart"/></svg> Occupancy</div><div class="stat-value" id="sOcc">0%</div></div>
-      <div class="stat-card rise" style="animation-delay:240ms"><div class="stat-label"><svg class="icon"><use href="#icon-cash"/></svg> Revenue (mock)</div><div class="stat-value" id="sRev">₹0</div></div>`;
+      <div class="stat-card rise" style="animation-delay:240ms"><div class="stat-label"><svg class="icon"><use href="#icon-cash"/></svg> Room revenue, ${new Date().toLocaleDateString("en-IN", { month: "long" })}</div><div class="stat-value" id="sRev">₹0</div></div>`;
   }
   countUp(document.getElementById("sWeek"), stats.bookingsThisWeek);
   countUp(document.getElementById("sFree"), stats.roomsAvailableToday);
@@ -604,7 +768,7 @@ function renderDashboard() {
   const recent = [...bookings].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 5);
   const recentTable = document.getElementById("dashRecentTable");
   if (!recent.length) {
-    recentTable.innerHTML = `<tbody><tr><td class="empty-state">No bookings yet.</td></tr></tbody>`;
+    recentTable.innerHTML = `<tbody><tr><td class="empty-state">No bookings yet. Press New booking to add the first one.</td></tr></tbody>`;
   } else {
     recentTable.innerHTML = `
       <thead><tr><th>ID</th><th>Guest</th><th>Room</th><th>Check-in</th><th>Check-out</th><th>Total</th><th>Status</th></tr></thead>
@@ -666,6 +830,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeBookingModal(); });
   window.addEventListener("resize", moveGlider);
+  // Keep other open tabs up to date.
+  window.addEventListener("storage", (e) => { if (e.key === BOOKINGS_KEY) refreshAll(); });
 
   document.getElementById("bookingFilters").addEventListener("click", (e) => {
     const c = e.target.closest(".chip");
